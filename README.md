@@ -338,7 +338,10 @@ Workflow [backend Azure](.github/workflows/backend-azure.yml) na pull requestach
 | Web (Frontend App Service) | Inbound | 443 (HTTPS) | Internet (0.0.0.0/0) | Allow | Dostęp użytkowników, certyfikat Azure `*.azurewebsites.net` |
 | Web (Frontend App Service) | Inbound | 80 (HTTP) | Internet (0.0.0.0/0) | Redirect 301 → 443 | Włączone HTTPS Only |
 | Web (SPA w przeglądarce) | Outbound | 443 | Publiczne API backendu | HTTPS | Żądania wysyła przeglądarka, nie serwer nginx |
-| App (Backend) | | | | | *uzupełnia backend* |
+| App (Backend App Service) | Inbound | 443/TCP (HTTPS) | Przeglądarka użytkownika → publiczne API backendu | Allow | Publiczny dostęp do API, TLS kończy Azure App Service. Ruch nie jest ograniczony do podsieci frontendu. |
+| App (Backend App Service) | Inbound | 80/TCP (HTTP) | Klient HTTP → publiczny adres backendu | Redirect 301 → 443 | `HTTPS Only` przekierowuje na HTTPS przed obsługą żądania przez kontener. |
+| App (kontener FastAPI) | Wewnętrzny | 8000/TCP (HTTP) | Azure App Service → kontener Uvicorn | Przekazanie przez platformę | Wewnętrzna komunikacja z aplikacją FastAPI po terminacji TLS w Azure App Service. Port niedostępny bezpośrednio z Internetu. |
+| App (Backend) | Outbound | 5432/TCP (PostgreSQL) | Backend przez `snet-backend` → PostgreSQL Private Endpoint | Allow | Prywatne połączenie SQL; serwer PostgreSQL wymusza szyfrowanie. |
 | Data (PostgreSQL / Private Endpoint) | Inbound | 5432/TCP | `snet-backend` — `10.13.2.0/24` → `10.13.3.0/24` | Allow | Backend i aplikacja migracyjna; TLS `verify-full` |
 | Data (PostgreSQL) | Inbound | 5432/TCP | Internet | Deny | Public Access wyłączony; brak publicznych reguł zapory |
 | Data (Private Endpoint) | Inbound | Wszystkie | Pozostały ruch VNet | Deny | NSG `nsg-database`, priorytet 200 |
