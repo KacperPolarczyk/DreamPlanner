@@ -14,6 +14,7 @@ Backend działa na Pythonie 3.12 i FastAPI. Do walidacji danych używa Pydantic,
   - [Uruchomienie przez Docker Compose](#uruchomienie-przez-docker-compose)
   - [Uruchomienie bez kontenera aplikacji](#uruchomienie-bez-kontenera-aplikacji)
 - [Dokumentacja API](#dokumentacja-api)
+- [Bezpieczeństwo backendu](#bezpieczeństwo-backendu)
 - [Testowanie](#testowanie)
 
 ## Funkcjonalności
@@ -137,6 +138,14 @@ Poniższe adresy dotyczą uruchomienia API bez kontenera. Dla wariantu Docker Co
 - **Health check:** `http://127.0.0.1:8000/api/v1/health` - sprawdza, czy API działa.
 - **DB ready check:** `http://127.0.0.1:8000/api/v1/health/ready` - sprawdza także połączenie z PostgreSQL.
 
+## Bezpieczeństwo backendu
+
+Access token JWT jest podpisywany kluczem z konfiguracji, ważny 10 minut i sprawdzany razem ze stanem sesji w PostgreSQL. Endpointy wymagające uprawnień kontrolują role `admin`, `manager` i `employee`. Szczegóły sesji i autoryzacji opisuje [AUTH_DESIGN.md](AUTH_DESIGN.md).
+
+Refresh token jest przekazywany w cookie `HttpOnly` z wąską ścieżką; atrybut `Secure` zależy od konfiguracji i jest wymagany przy `ENVIRONMENT=production`. Operacje sesyjne sprawdzają nagłówek `Origin` względem jawnej listy `CORS_ORIGINS`. Limity prób logowania i innych operacji uwierzytelniania są przechowywane w pamięci procesu; ich zakres i ograniczenia opisuje [ARCHITECTURE.md](ARCHITECTURE.md#lokalne-limity-prób-w-mvp).
+
+Obraz uruchamia Uvicorn jako nieuprzywilejowany użytkownik. Terminacja TLS dla publicznego API odbywa się w Azure App Service, który przekierowuje HTTP na HTTPS; wdrożenie ma obecnie `ENVIRONMENT=local`, więc aplikacyjny `require_https` nie jest tam aktywny. Połączenie z PostgreSQL używa `DATABASE_URL` konta aplikacyjnego. Terraform definiuje dla sekretu tego konta `sslmode=verify-full` i systemowy zestaw CA. Baza jest dostępna przez Private Endpoint i wymusza szyfrowanie połączeń. Więcej o sieci i bazie: [network-requirements.md](../database/network-requirements.md).
+
 ## Testowanie
 
 ### CI/CD w Azure
@@ -148,37 +157,37 @@ do `acrdreamplannerdev77076` i aktualizuje kontener `main` istniejącego App Ser
 Można go także uruchomić ręcznie przez GitHub Actions dla gałęzi `main`.
 
 Logowanie odbywa się przez OIDC tożsamości `id-dreamplanner-backend-github`:
-`AcrPush` na ACR oraz `Website Contributor` na aplikacji backendu. CI ma także
-odczyt wyłącznie sekretu `database-url-migration` oraz własną rolę zarządzania
-regułami zapory wyłącznie na serwerze PostgreSQL. Obrazy i sekrety
-Key Vault pobiera systemowa tożsamość App Service, z rolami `AcrPull` oraz
-`Key Vault Secrets User`. Workflow nie wymaga stałego hasła Azure w GitHub Secrets.
+`AcrPush` na ACR oraz `Website Contributor` na aplikacji backendu i osobnej
+aplikacji migracyjnej. Systemowe tożsamości App Service pobierają obrazy z ACR
+oraz odczytują właściwe dla siebie sekrety Key Vault: aplikacja backendu
+`database-url-app`, a migrator `database-url-migration`. Runner GitHub nie pobiera
+hasła bazy. Workflow nie wymaga stałego hasła Azure w GitHub Secrets.
 
-Backend korzysta z konfiguracji App Service `sitecontainers` i portu 8000.
-Przed aktualizacją aplikacji workflow uruchamia migracje z nowego obrazu,
-korzystając z konta `dreamplanner_migrator`. Po aktualizacji obrazu restartuje
-aplikację i sprawdza
-`/api/v1/health/ready`; brak gotowości oznacza nieudane wdrożenie w Actions.
-Kolejność: testy → build/push → migracje → usunięcie reguły zapory → deploy → readiness.
+Backend korzysta z konfiguracji App Service `sitecontainers` i wewnętrznego
+portu 8000. Przed aktualizacją aplikacji workflow uruchamia migracje z nowego
+obrazu w osobnej aplikacji migracyjnej zintegrowanej z `snet-backend`.
+Aplikacja ta korzysta z konta `dreamplanner_migrator` i uzyskuje dostęp
+do PostgreSQL przez Private Endpoint. Po aktualizacji obrazu workflow
+restartuje backend i sprawdza `/api/v1/health/ready`; brak gotowości
+oznacza nieudane wdrożenie w Actions.
+Kolejność: testy → build/push → prywatne migracje → deploy → readiness.
 Nieudana migracja blokuje wdrożenie nowego backendu. Nie ma automatycznego downgrade.
 Testy oznaczone `integration` wymagają osobnej bazy i nie wchodzą do tego workflow.
 
 ### Automatyczne migracje
 
-`python -m src.migrate` sprawdza nazwę serwera, bazę `dreamplanner`, konto
-`dreamplanner_migrator` i TLS `verify-full`. Zakłada blokadę doradczą PostgreSQL,
-wykonuje `alembic upgrade head` i sprawdza zgodność rewizji bazy z jedynym head
-w obrazie. Próby połączenia są ponawiane przez czas propagacji zapory; nieudane
-DDL nie jest ponawiane. Limity oczekiwania na blokady i wykonania instrukcji
-ustawia pipeline przez `PGOPTIONS`. Sekret jest pobierany tylko na czas kroku,
-maskowany w Actions i przekazywany przez środowisko procesu do kontenera.
-
-GitHub-hosted runner korzysta z już włączonego publicznego endpointu PostgreSQL.
-Pipeline tworzy pojedynczą regułę `/32` o nazwie `github-backend-<run>-<attempt>`
-i usuwa ją w kroku `always()`, także po błędzie migracji. Nie zmienia istniejącej
-reguły DBA ani prywatnej trasy aplikacji. Przy awaryjnym przerwaniu runnera cleanup
-może nie wykonać się; przed wznowieniem należy usunąć pozostawioną regułę.
-Wyłączenie publicznego endpointu wymaga przeniesienia migracji na runner w VNet.
+`database/scripts/run_private_migration.py` steruje osobną aplikacją migracyjną
+przez HTTPS; nie łączy runnera GitHub bezpośrednio z PostgreSQL i nie otwiera
+publicznego dostępu SQL. Aplikacja migracyjna sprawdza, czy nazwa FQDN bazy jest
+rozwiązywana na prywatny adres IP, a następnie uruchamia `python -m src.migrate`
+z wdrażanego obrazu.
+Polecenie sprawdza nazwę serwera, bazę `dreamplanner`, konto
+`dreamplanner_migrator` i TLS `verify-full`, zakłada blokadę doradczą PostgreSQL,
+wykonuje `alembic upgrade head` i sprawdza rewizję bazy. Ponawia tylko próby
+połączenia, nie nieudane DDL. Limity zapytań są ustawiane przez `PGOPTIONS`
+w konfiguracji aplikacji migracyjnej. Szczegóły przebiegu i sprzątania
+tymczasowego dostępu do statusu opisuje
+[private-migrations.md](../database/private-migrations.md).
 
 Migracje powinny zachowywać zgodność z aktualnie działającą wersją backendu:
 najpierw dodanie nowych struktur, a usuwanie starych dopiero w kolejnym wdrożeniu.
