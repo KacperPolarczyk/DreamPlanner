@@ -19,3 +19,6 @@ body {
     transform: rotate(360deg);
   }
 }
+td {
+  overflow-wrap: anywhere;
+}

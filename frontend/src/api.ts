@@ -223,7 +223,14 @@ async function request<T>(
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch {
-    throw new ApiError('Brak połączenia z serwerem (sprawdź internet lub CORS).', 0, null);
+    const offline = typeof navigator !== 'undefined' && !navigator.onLine;
+    throw new ApiError(
+      offline
+        ? 'Brak połączenia z internetem. Sprawdź sieć i spróbuj ponownie.'
+        : 'Serwer jest chwilowo niedostępny. Spróbuj ponownie za chwilę.',
+      0,
+      null
+    );
   }
 
   const text = await response.text();

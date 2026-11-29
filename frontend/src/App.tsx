@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import ActivationForm from './ActivationForm';
 import ApiStatus from './ApiStatus';
+import OfflineBanner from './OfflineBanner';
 import { ApiError, getCurrentUser, logout } from './api';
 import type { Role, UserProfile } from './api';
 import { LoadError, Loading, Tabs } from './components';
@@ -142,6 +143,7 @@ function App() {
     <div style={ui.page}>
       <h1 style={{ marginBottom: 4 }}>DreamPlanner</h1>
       <ApiStatus />
+      <OfflineBanner />
       {renderContent()}
     </div>
   );
