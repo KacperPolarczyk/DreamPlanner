@@ -2,8 +2,40 @@
 
 DreamPlanner służy do planowania dyspozycyjności pracowników i zleceniobiorców oraz układania miesięcznych grafików pracy. Administrator zarządza kontami i stanowiskami, manager tworzy grafiki, zbiera dyspozycyjność, obsadza zmiany i publikuje grafik, a pracownik zgłasza dostępność i przegląda swoje opublikowane zmiany.
 
+
+[![Build and security](https://github.com/KacperPolarczyk/DreamPlanner/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/KacperPolarczyk/DreamPlanner/actions/workflows/ci.yml)
+[![PostgreSQL CI](https://github.com/KacperPolarczyk/DreamPlanner/actions/workflows/database-ci.yml/badge.svg?branch=main)](https://github.com/KacperPolarczyk/DreamPlanner/actions/workflows/database-ci.yml)
+[![Frontend deploy](https://github.com/KacperPolarczyk/DreamPlanner/actions/workflows/frontend-azure.yml/badge.svg?branch=main)](https://github.com/KacperPolarczyk/DreamPlanner/actions/workflows/frontend-azure.yml)
+
+## Wersja w chmurze
+
+| Usługa | Adres HTTPS |
+| --- | --- |
+| Aplikacja DreamPlanner | [Otwórz frontend](https://app-dreamplanner-frontend-77076.azurewebsites.net) |
+| Dokumentacja REST API | [Swagger UI](https://app-dreamplanner-backend-77076-ckceebf7f3gkg3fz.polandcentral-01.azurewebsites.net/docs) |
+| Kontrakt maszynowy API | [OpenAPI JSON](https://app-dreamplanner-backend-77076-ckceebf7f3gkg3fz.polandcentral-01.azurewebsites.net/openapi.json) |
+| Gotowość API i bazy | [health/ready](https://app-dreamplanner-backend-77076-ckceebf7f3gkg3fz.polandcentral-01.azurewebsites.net/api/v1/health/ready) |
+| Kandydat wydania | [v1.0.0-rc1](https://github.com/KacperPolarczyk/DreamPlanner/releases/tag/v1.0.0-rc1) |
+
+Wersję frontendu identyfikuje `/version.txt`, a backendu nagłówek `X-Release-Id`
+odpowiedzi `/api/v1/health` i `/api/v1/health/ready`. Każdy komponent może mieć
+inny SHA, ponieważ workflow reagują na zmiany swoich katalogów. Tag kandydata
+wydania pozostaje niezmienny; dokumentacja na `main` może rozwijać się dalej.
+
+## Zespół i odpowiedzialność
+
+| Osoba | Rola | Zakres |
+| --- | --- | --- |
+| Kacper Polarczyk | PM / DevOps | Koordynacja, integracja prac i infrastruktura zespołu |
+| Dawid Merchwa | Backend | REST API, logika biznesowa, uwierzytelnianie i migracje Alembic |
+| Mikołaj Suchodolski | Frontend | Interfejs React, integracja API, walidacja UI i testy Playwright |
+| Maciej Grzegorski, SW77076 | DBA / wsparcie DevOps | PostgreSQL, konta SQL, Private Endpoint i DNS, dostęp Key Vault, uruchamianie migracji, testy danych oraz monitoring i koszty |
+
 ## Spis treści
 
+- [Wersja w chmurze](#wersja-w-chmurze)
+- [Zespół i odpowiedzialność](#zespół-i-odpowiedzialność)
+- [Warstwa danych i dokumentacja operacyjna](#warstwa-danych-i-dokumentacja-operacyjna)
 - [Technologie i architektura](#technologie-i-architektura)
 - [Endpointy API](#endpointy-api)
   - [Stan usługi i uwierzytelnianie](#stan-usługi-i-uwierzytelnianie)
@@ -34,125 +66,155 @@ DreamPlanner służy do planowania dyspozycyjności pracowników i zleceniobiorc
 Backend ma moduły funkcjonalne: routery obsługują HTTP, serwisy reguły biznesowe, a SQLAlchemy dostęp do danych. Alembic zarządza migracjami. Frontend wysyła żądania REST z przeglądarki. Chronione operacje używają JWT w nagłówku `Authorization: Bearer <token>`. Sesje są przechowywane w PostgreSQL, a token odświeżania w ciasteczku HttpOnly.
 
 ```mermaid
-flowchart TD
-    U["Użytkownik"]
-
-    subgraph Presentation["Warstwa prezentacji"]
-        FE["Frontend<br/>React / TypeScript / Vite"]
+flowchart TB
+    Browser["Przeglądarka<br/>React SPA i JWT"]
+    subgraph RG["Azure rg-dreamplanner-dev"]
+        subgraph Plan["Wspólny Linux App Service Plan"]
+            Web["Frontend App Service<br/>nginx, HTTPS 443"]
+            API["Backend App Service<br/>FastAPI, HTTPS 443"]
+            Migration["App Service migracji<br/>zatrzymany poza wykonaniem"]
+        end
+        subgraph VNet["dreamplanner-vnet 10.13.0.0/16"]
+            Integration["snet-backend 10.13.2.0/24<br/>integracja wychodząca"]
+            PE["snet-database 10.13.3.0/24<br/>Private Endpoint i NSG"]
+            DNS["Private DNS PostgreSQL<br/>link do VNet"]
+        end
+        DB[("PostgreSQL 16 dreamplanner<br/>Public Access Disabled")]
+        KV["Key Vault<br/>oddzielne sekrety runtime i migracji"]
+        Logs["Log Analytics i Azure Monitor<br/>logi, metryki, workbook"]
     end
-
-    subgraph Application["Warstwa aplikacji"]
-        API["REST API<br/>FastAPI"]
-        AUTH["Uwierzytelnianie i autoryzacja"]
-        BL["Logika biznesowa<br/>grafiki, dyspozycyjność, obsada"]
-        ORM["Dostęp do danych<br/>SQLAlchemy"]
-    end
-
-    subgraph Data["Warstwa danych"]
-        DB[("PostgreSQL")]
-        MIG["Migracje schematu<br/>Alembic"]
-    end
-
-    subgraph Deployment["Infrastruktura"]
-        GH["GitHub Actions"]
-        ACR["Azure Container Registry"]
-        FEHOST["Azure App Service<br/>frontend"]
-        BEHOST["Azure App Service<br/>backend"]
-    end
-
-    U --> FE
-    FE -->|"REST API / JSON"| API
-    API -->|"JSON"| FE
-    API --> AUTH
-    AUTH --> BL
-    BL --> ORM
-    ORM -->|"SQL"| DB
-    DB -->|"Wyniki zapytań"| ORM
-    MIG -.->|"Zmiany schematu"| DB
-    GH -->|"Budowa i publikacja obrazów"| ACR
-    GH -->|"Uruchomienie migracji"| MIG
-    ACR -->|"Obraz frontendu"| FEHOST
-    ACR -->|"Obraz backendu"| BEHOST
-    FEHOST -.->|"Hostuje"| FE
-    BEHOST -.->|"Hostuje"| API
+    Browser -->|"HTTPS pobiera SPA"| Web
+    Browser -->|"HTTPS REST, JSON i JWT"| API
+    API -->|"VNet integration"| Integration
+    Migration -->|"VNet integration"| Integration
+    Integration -->|"TCP 5432, TLS verify-full"| PE
+    PE -->|"Private Link"| DB
+    DNS -.->|"prywatny FQDN"| Integration
+    API -->|"systemowa tożsamość"| KV
+    Migration -->|"własna tożsamość"| KV
+    API -.->|"logi"| Logs
+    Web -.->|"logi"| Logs
+    DB -.->|"logi i metryki"| Logs
 ```
 
-Diagram pokazuje logiczny przepływ danych. W Azure frontend i backend działają w osobnych App Service. Przeglądarka wywołuje publiczne API backendu przez HTTPS. Backend używa prywatnego połączenia z PostgreSQL.
+Diagram przedstawia konfigurację opisaną w Terraform i procedurach wdrożeniowych.
+Frontend i API mają publiczne wejścia HTTPS. Żądania REST wysyła przeglądarka,
+nie serwer nginx. App Service działa jako usługa platformowa; integracja z VNet
+zapewnia połączenia wychodzące do bazy i nie umieszcza publicznego wejścia API
+w podsieci. `snet-frontend` pozostaje elementem bazowego podziału sieci, ale nie
+jest miejscem uruchomienia nginx. PostgreSQL jest usługą zarządzaną poza podsiecią;
+w `snet-database` znajduje się jego Private Endpoint.
+
+Prywatną ścieżkę SQL wykorzystują backend i aplikacja migracyjna. Runner GitHub
+steruje migracjami przez HTTPS i nie odczytuje hasła SQL ani nie otwiera publicznej
+zapory bazy. CORS kontroluje zachowanie przeglądarki, a nie izolację sieciową API.
+Aktualny stan zasobów należy potwierdzać odczytem Azure; diagram nie zastępuje audytu.
+
+### Automatyzacja wdrożenia
+
+```mermaid
+flowchart LR
+    CI["GitHub Actions<br/>PR checks i OIDC"]
+    ACR["ACR<br/>obrazy z tagiem SHA"]
+    Migration["Prywatna aplikacja migracyjna<br/>ten sam obraz backendu"]
+    API["Backend App Service"]
+    Web["Frontend App Service"]
+    CI -->|"build i push"| ACR
+    ACR -->|"AcrPull"| Migration
+    ACR -->|"AcrPull"| API
+    ACR -->|"AcrPull"| Web
+    CI -->|"start, status HTTPS, stop"| Migration
+    Migration -->|"sukces migracji odblokowuje deploy"| API
+    CI -->|"deploy i version.txt"| Web
+```
+
+Połączenie SQL aplikacji migracyjnej wykorzystuje Private Endpoint z pierwszego
+diagramu. Strzałka do backendu oznacza zależność etapów pipeline, nie połączenie
+między usługami. Do odczytu statusu migracji dopuszczane jest jedno IP runnera;
+publiczny SQL pozostaje zamknięty. Telemetrię przeglądarki zbiera workspace-based
+Application Insights, a budżet grupy zasobów wysyła powiadomienia o kosztach.
+Szczegóły znajdują się w [monitoringu](docs/monitoring.md) i
+[procedurze migracji](database/private-migrations.md).
 
 ## Endpointy API
 
 Wszystkie ścieżki tabel mają prefiks `/api/v1`. "Zalogowany" oznacza ważny Bearer JWT i sesję. Logowanie oraz odświeżanie wymagają dozwolonego nagłówka `Origin`, operacje z ciasteczkiem sesji też podlegają tej kontroli. Pełny kontrakt, parametry list i odpowiedzi błędów są w `/docs` i `/openapi.json`.
 
+Pełna [referencja 49 operacji API](docs/api-reference.md) zestawia wymagane
+parametry i pola JSON, uprawnienia oraz wszystkie kody odpowiedzi zadeklarowane
+w OpenAPI. Poniższe tabele są przeglądem funkcjonalnym; schemat `/openapi.json`
+pozostaje źródłem szczegółów walidacji.
+
 ### Stan usługi i uwierzytelnianie
 
-| Metoda HTTP | Endpoint | Opis | Dostęp |
-| --- | --- | --- | --- |
-| `GET` | `/health` | Stan procesu API | Publiczny |
-| `GET` | `/health/ready` | Gotowość API i bazy | Publiczny |
-| `POST` | `/auth/sessions` | Logowanie, access JWT i refresh cookie | Publiczny; dozwolony `Origin` |
-| `POST` | `/auth/sessions/current/refresh` | Odnowienie sesji z refresh cookie | Refresh cookie; dozwolony `Origin` |
-| `DELETE` | `/auth/sessions/current` | Wylogowanie z bieżącej sesji | Zalogowany; dozwolony `Origin` |
-| `DELETE` | `/auth/sessions` | Wylogowanie ze wszystkich sesji | Zalogowany; dozwolony `Origin` |
-| `POST` | `/auth/activations` | Aktywacja konta kodem i ustawienie hasła | Publiczny; kod aktywacyjny |
-| `POST` | `/auth/reactivations` | Reaktywacja konta kodem i nowe hasło | Publiczny; kod reaktywacji |
+| Metoda HTTP | Endpoint | Opis | Dostęp | Sukces HTTP |
+| --- | --- | --- | --- | --- |
+| `GET` | `/health` | Stan procesu API | Publiczny | `200` |
+| `GET` | `/health/ready` | Gotowość API i bazy | Publiczny | `200` |
+| `POST` | `/auth/sessions` | Logowanie, access JWT i refresh cookie | Publiczny; dozwolony `Origin` | `200` |
+| `POST` | `/auth/sessions/current/refresh` | Odnowienie sesji z refresh cookie | Refresh cookie; dozwolony `Origin` | `200` |
+| `DELETE` | `/auth/sessions/current` | Wylogowanie z bieżącej sesji | Zalogowany; dozwolony `Origin` | `204` |
+| `DELETE` | `/auth/sessions` | Wylogowanie ze wszystkich sesji | Zalogowany; dozwolony `Origin` | `204` |
+| `POST` | `/auth/activations` | Aktywacja konta kodem i ustawienie hasła | Publiczny; kod aktywacyjny | `204` |
+| `POST` | `/auth/reactivations` | Reaktywacja konta kodem i nowe hasło | Publiczny; kod reaktywacji | `204` |
 
 ### Użytkownicy i stanowiska
 
-| Metoda HTTP | Endpoint | Opis | Dostęp |
-| --- | --- | --- | --- |
-| `GET` | `/users/me` | Własny profil | Zalogowany |
-| `POST` | `/users/me/password-change` | Zmiana własnego hasła | Zalogowany |
-| `GET` | `/users` | Lista kont | `admin` |
-| `GET` | `/users/{user_id}` | Szczegóły konta | `admin` |
-| `POST` | `/users` | Nowe konto i kod aktywacyjny | `admin` |
-| `PUT` | `/users/{user_id}/role` | Zmiana roli | `admin` |
-| `POST` | `/users/{user_id}/deactivation` | Dezaktywacja konta | `admin` |
-| `POST` | `/users/{user_id}/reactivation` | Kod reaktywacji | `admin` |
-| `POST` | `/users/{user_id}/activation-tokens` | Ponowny kod aktywacji | `admin` |
-| `GET` | `/employees` | Pracownicy do obsady | `admin`, `manager` |
-| `GET` | `/positions` | Lista stanowisk | `admin`, `manager` |
-| `GET` | `/positions/{position_id}` | Szczegóły stanowiska | `admin`, `manager` |
-| `POST` | `/positions` | Nowe stanowisko | `admin` |
-| `PATCH` | `/positions/{position_id}` | Zmiana nazwy | `admin` |
-| `POST` | `/positions/{position_id}/deactivation` | Dezaktywacja stanowiska | `admin` |
-| `POST` | `/positions/{position_id}/reactivation` | Reaktywacja stanowiska | `admin` |
+| Metoda HTTP | Endpoint | Opis | Dostęp | Sukces HTTP |
+| --- | --- | --- | --- | --- |
+| `GET` | `/users/me` | Własny profil | Zalogowany | `200` |
+| `POST` | `/users/me/password-change` | Zmiana własnego hasła | Zalogowany | `204` |
+| `GET` | `/users` | Lista kont | `admin` | `200` |
+| `GET` | `/users/{user_id}` | Szczegóły konta | `admin` | `200` |
+| `POST` | `/users` | Nowe konto i kod aktywacyjny | `admin` | `201` |
+| `PUT` | `/users/{user_id}/role` | Zmiana roli | `admin` | `200` |
+| `POST` | `/users/{user_id}/deactivation` | Dezaktywacja konta | `admin` | `200` |
+| `POST` | `/users/{user_id}/reactivation` | Kod reaktywacji | `admin` | `200` |
+| `POST` | `/users/{user_id}/activation-tokens` | Ponowny kod aktywacji | `admin` | `200` |
+| `GET` | `/employees` | Pracownicy do obsady | `admin`, `manager` | `200` |
+| `GET` | `/positions` | Lista stanowisk | `admin`, `manager` | `200` |
+| `GET` | `/positions/{position_id}` | Szczegóły stanowiska | `admin`, `manager` | `200` |
+| `POST` | `/positions` | Nowe stanowisko | `admin` | `201` |
+| `PATCH` | `/positions/{position_id}` | Zmiana nazwy | `admin` | `200` |
+| `POST` | `/positions/{position_id}/deactivation` | Dezaktywacja stanowiska | `admin` | `200` |
+| `POST` | `/positions/{position_id}/reactivation` | Reaktywacja stanowiska | `admin` | `200` |
 
 ### Grafiki i zapotrzebowanie
 
-| Metoda HTTP | Endpoint | Opis | Dostęp |
-| --- | --- | --- | --- |
-| `GET` | `/schedules` | Lista grafików | `admin`, `manager` |
-| `GET` | `/schedules/{schedule_id}` | Szczegóły grafiku | `admin`, `manager` |
-| `POST` | `/schedules` | Nowy grafik miesięczny (`draft`) | `manager` |
-| `DELETE` | `/schedules/{schedule_id}` | Trwałe usunięcie grafiku i danych zależnych | `admin`, `manager` |
-| `POST` | `/schedules/{schedule_id}/collection-opening` | Otwarcie zbierania dyspozycyjności | `manager` |
-| `POST` | `/schedules/{schedule_id}/collection-closing` | Zamknięcie zbierania | `manager` |
-| `POST` | `/schedules/{schedule_id}/closing` | Przejście do obsadzania | `manager` |
-| `POST` | `/schedules/{schedule_id}/publication` | Publikacja grafiku | `manager` |
-| `GET` | `/me/schedules` | Grafiki zbierające dyspozycyjność | `employee` |
-| `GET` | `/schedules/{schedule_id}/shift-requirements` | Lista zapotrzebowań | `admin`, `manager` |
-| `GET` | `/schedules/{schedule_id}/shift-requirements/{requirement_id}` | Szczegóły zapotrzebowania | `admin`, `manager` |
-| `POST` | `/schedules/{schedule_id}/shift-requirements` | Zapotrzebowanie w szkicu | `manager` |
-| `PATCH` | `/schedules/{schedule_id}/shift-requirements/{requirement_id}` | Edycja w szkicu | `manager` |
-| `DELETE` | `/schedules/{schedule_id}/shift-requirements/{requirement_id}` | Usunięcie w szkicu | `manager` |
+| Metoda HTTP | Endpoint | Opis | Dostęp | Sukces HTTP |
+| --- | --- | --- | --- | --- |
+| `GET` | `/schedules` | Lista grafików | `admin`, `manager` | `200` |
+| `GET` | `/schedules/{schedule_id}` | Szczegóły grafiku | `admin`, `manager` | `200` |
+| `POST` | `/schedules` | Nowy grafik miesięczny (`draft`) | `manager` | `201` |
+| `DELETE` | `/schedules/{schedule_id}` | Trwałe usunięcie grafiku i danych zależnych | `admin`, `manager` | `204` |
+| `POST` | `/schedules/{schedule_id}/collection-opening` | Otwarcie zbierania dyspozycyjności | `manager` | `200` |
+| `POST` | `/schedules/{schedule_id}/collection-closing` | Zamknięcie zbierania | `manager` | `200` |
+| `POST` | `/schedules/{schedule_id}/closing` | Przejście do obsadzania | `manager` | `200` |
+| `POST` | `/schedules/{schedule_id}/publication` | Publikacja grafiku | `manager` | `200` |
+| `GET` | `/me/schedules` | Grafiki zbierające dyspozycyjność | `employee` | `200` |
+| `GET` | `/schedules/{schedule_id}/shift-requirements` | Lista zapotrzebowań | `admin`, `manager` | `200` |
+| `GET` | `/schedules/{schedule_id}/shift-requirements/{requirement_id}` | Szczegóły zapotrzebowania | `admin`, `manager` | `200` |
+| `POST` | `/schedules/{schedule_id}/shift-requirements` | Zapotrzebowanie w szkicu | `manager` | `201` |
+| `PATCH` | `/schedules/{schedule_id}/shift-requirements/{requirement_id}` | Edycja w szkicu | `manager` | `200` |
+| `DELETE` | `/schedules/{schedule_id}/shift-requirements/{requirement_id}` | Usunięcie w szkicu | `manager` | `204` |
 
 Etapy grafiku: `draft` -> `collecting` -> `collection_closed` -> `closed` -> `published`.
 
 ### Dyspozycyjność i obsada
 
-| Metoda HTTP | Endpoint | Opis | Dostęp |
-| --- | --- | --- | --- |
-| `GET` | `/schedules/{schedule_id}/availability-submissions` | Lista zgłoszeń | `admin`, `manager`; `employee` tylko własne |
-| `GET` | `/schedules/{schedule_id}/availability-submissions/{submission_id}` | Zgłoszenie z przedziałami godzin | `admin`, `manager`; `employee` tylko własne |
-| `POST` | `/schedules/{schedule_id}/availability-submissions` | Nowe zgłoszenie podczas `collecting` | `employee` |
-| `PATCH` | `/schedules/{schedule_id}/availability-submissions/{submission_id}` | Zmiana lub wysłanie zgłoszenia | `employee`, tylko własne |
-| `DELETE` | `/schedules/{schedule_id}/availability-submissions/{submission_id}` | Usunięcie własnej wersji roboczej | `employee` |
-| `GET` | `/schedules/{schedule_id}/shift-assignments` | Przydziały w grafiku | `admin`, `manager` |
-| `GET` | `/schedules/{schedule_id}/shift-assignments/{assignment_id}` | Szczegóły przydziału | `admin`, `manager` |
-| `POST` | `/schedules/{schedule_id}/shift-assignments` | Przydzielenie pracownika | `manager` |
-| `DELETE` | `/schedules/{schedule_id}/shift-assignments/{assignment_id}` | Usunięcie przydziału | `manager` |
-| `GET` | `/me/shifts` | Własne opublikowane zmiany | `employee` |
-| `GET` | `/me/shifts/{assignment_id}` | Szczegóły własnej zmiany | `employee` |
+| Metoda HTTP | Endpoint | Opis | Dostęp | Sukces HTTP |
+| --- | --- | --- | --- | --- |
+| `GET` | `/schedules/{schedule_id}/availability-submissions` | Lista zgłoszeń | `admin`, `manager`; `employee` tylko własne | `200` |
+| `GET` | `/schedules/{schedule_id}/availability-submissions/{submission_id}` | Zgłoszenie z przedziałami godzin | `admin`, `manager`; `employee` tylko własne | `200` |
+| `POST` | `/schedules/{schedule_id}/availability-submissions` | Nowe zgłoszenie podczas `collecting` | `employee` | `201` |
+| `PATCH` | `/schedules/{schedule_id}/availability-submissions/{submission_id}` | Zmiana lub wysłanie zgłoszenia | `employee`, tylko własne | `200` |
+| `DELETE` | `/schedules/{schedule_id}/availability-submissions/{submission_id}` | Usunięcie własnej wersji roboczej | `employee` | `204` |
+| `GET` | `/schedules/{schedule_id}/shift-assignments` | Przydziały w grafiku | `admin`, `manager` | `200` |
+| `GET` | `/schedules/{schedule_id}/shift-assignments/{assignment_id}` | Szczegóły przydziału | `admin`, `manager` | `200` |
+| `POST` | `/schedules/{schedule_id}/shift-assignments` | Przydzielenie pracownika | `manager` | `201` |
+| `DELETE` | `/schedules/{schedule_id}/shift-assignments/{assignment_id}` | Usunięcie przydziału | `manager` | `204` |
+| `GET` | `/me/shifts` | Własne opublikowane zmiany | `employee` | `200` |
+| `GET` | `/me/shifts/{assignment_id}` | Szczegóły własnej zmiany | `employee` | `200` |
 
 ### Przykładowe JSON i kody odpowiedzi
 
@@ -233,6 +295,9 @@ Błędy używają `application/problem+json`, np. `403 Forbidden`:
 
 Opisany wariant uruchamia PostgreSQL w Docker Compose, backend na hoście i frontend przez Vite. Backend i frontend uruchom w **osobnych terminalach**.
 
+Polecenia shell zakładają Bash (na Windows np. WSL lub Git Bash). Szczegóły kont,
+inicjalizacji i weryfikacji danych opisuje [instrukcja DBA](database/README.md).
+
 ### Wymagania wstępne
 
 - Python 3.12 i `uv` do obsługi backendu.
@@ -312,6 +377,27 @@ W drugim terminalu, z katalogu głównego projektu:
 | OpenAPI JSON | `http://127.0.0.1:8000/openapi.json` |
 
 Szczegółowe warianty uruchomienia backendu opisuje [backend/README.md](backend/README.md). Więcej o interfejsie i Vite: [frontend/README.md](frontend/README.md).
+
+## Warstwa danych i dokumentacja operacyjna
+
+| Temat | Dokument |
+| --- | --- |
+| Model relacyjny i reguły danych | [database/data-model.md](database/data-model.md) |
+| Referencyjny schemat SQL | [database/schema.sql](database/schema.sql) |
+| Instrukcja DBA i konta SQL | [database/README.md](database/README.md) |
+| Prywatna sieć PostgreSQL | [database/network-requirements.md](database/network-requirements.md) |
+| Migracje w prywatnym App Service | [database/private-migrations.md](database/private-migrations.md) |
+| Automatyczna weryfikacja SQL i trwałości HTTP | [database/ci.md](database/ci.md) |
+| Infrastruktura i ograniczenia planowania | [terraform/README.md](terraform/README.md) |
+| Logi, metryki i budżet | [docs/monitoring.md](docs/monitoring.md) |
+| Procedura kandydata wydania | [docs/release.md](docs/release.md) |
+
+`dreamplanner_app` obsługuje zwykły odczyt i zapis bez praw DDL. Migracje w Azure
+wykonuje `dreamplanner_migrator`; lokalny Compose tworzy konto o nazwie
+`dreamplanner_migration`. To odrębne konta SQL, nie role biznesowe admin/manager/
+employee z API. Sekrety i stan Terraform pozostają poza repozytorium. Tabele
+aplikacji tworzą migracje Alembic; nie uruchamiaj `database/schema.sql` równolegle
+z początkową migracją na tej samej bazie.
 
 ## Testowanie
 

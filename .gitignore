@@ -34,7 +34,6 @@ build/
 # Local Markdown documentation
 /*.md
 !/README.md
-!/NEXT_STEPS.md
 
 /backend/*.md
 !/backend/README.md
