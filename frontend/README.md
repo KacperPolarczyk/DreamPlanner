@@ -30,6 +30,7 @@ flowchart LR
 ```
 frontend/
 ├── src/
+│   ├── main.tsx                 # punkt wejścia: telemetria, Error Boundary, render aplikacji
 │   ├── App.tsx                  # logowanie, profil użytkownika, zakładki zależne od roli
 │   ├── LoginForm.tsx            # formularz logowania
 │   ├── ActivationForm.tsx       # ustawienie hasła kodem aktywacyjnym / reaktywacji
@@ -41,15 +42,23 @@ frontend/
 │   ├── AvailabilityOverview.tsx # manager: podgląd zgłoszeń dyspozycyjności
 │   ├── MyAvailabilityPage.tsx   # pracownik: zgłaszanie dyspozycyjności
 │   ├── MyShiftsPage.tsx         # pracownik: zmiany z opublikowanych grafików
+│   ├── ApiStatus.tsx            # wskaźnik dostępności API i bazy (/health/ready)
+│   ├── OfflineBanner.tsx        # baner przy braku połączenia z internetem
+│   ├── ErrorBoundary.tsx        # ekran błędu zamiast białej strony + zgłoszenie do App Insights
 │   ├── api.ts                   # komunikacja z REST API (typy, token JWT, obsługa błędów)
+│   ├── telemetry.ts             # Application Insights: odsłony, błędy JS, wywołania API
 │   ├── useLoader.ts             # hook: pobieranie danych ze stanem ładowania i błędu
 │   ├── useApiAction.ts          # hook: operacje zapisu (zapisywanie / sukces / błąd)
-│   ├── components.tsx          # wspólne elementy UI (komunikaty, spinner, zakładki)
+│   ├── components.tsx           # wspólne elementy UI (komunikaty, spinner, zakładki)
 │   ├── format.ts                # formatowanie dat, godzin, nazw statusów i ról
 │   ├── validation.ts            # walidacja formularzy po stronie klienta
-│   └── styles.ts                # wspólne style komponentów
-├── Dockerfile
-├── .env.local             # lokalna konfiguracja (NIE trafia do repozytorium)
+│   ├── styles.ts                # wspólne style komponentów
+│   └── index.css                # style globalne
+├── e2e/positions.spec.ts        # test E2E Playwright (ścieżka administratora)
+├── playwright.config.ts         # konfiguracja Playwright (raport HTML, artefakty przy błędzie)
+├── Dockerfile                   # build Node 22 → serwowanie przez nginx
+├── nginx.conf                   # hardening nginx i fallback SPA
+├── .env.example                 # szablon zmiennych (kopiuj do .env.local)
 └── package.json
 ```
 
@@ -62,10 +71,11 @@ cd frontend
 npm install
 ```
 
-Utwórz plik `.env.local` z adresem API:
+Skopiuj szablon konfiguracji i ustaw w nim adres API:
 
 ```bash
-VITE_API_BASE_URL=https://<adres-backendu>.azurewebsites.net/api/v1
+cp .env.example .env.local
+# w .env.local: VITE_API_BASE_URL=http://127.0.0.1:8000/api/v1
 ```
 
 Uruchom serwer deweloperski:
@@ -92,6 +102,9 @@ Aplikacja będzie dostępna pod adresem http://localhost:5173.
 | Zmienna | Opis | Przykład |
 |---|---|---|
 | `VITE_API_BASE_URL` | adres bazowy API **razem z** prefiksem `/api/v1` | `https://<adres-backendu>.azurewebsites.net/api/v1` |
+| `VITE_APPINSIGHTS_CONNECTION_STRING` | opcjonalny connection string Application Insights; puste = telemetria wyłączona | w Azure z sekretu repozytorium `APPINSIGHTS_CONNECTION_STRING` |
+
+Przy budowaniu obrazu argument `APP_VERSION` (SHA commita) trafia do pliku `/version.txt`, który sprawdza healthcheck po wdrożeniu.
 
 Zmienne z prefiksem `VITE_` są wbudowywane w kod podczas `npm run build`, więc **nie wolno w nich trzymać sekretów** (haseł, kluczy). Plik `.env.local` jest w `.gitignore`.
 
@@ -298,8 +311,10 @@ stateDiagram-v2
 1. Zmiany powstają na osobnej gałęzi (np. `feat/frontend-crud`).
 2. Przed pushem: `npm run lint` i `npm run build` muszą przejść bez błędów.
 3. Pull Request do `main` i przegląd kodu przez zespół.
-4. Po scaleniu GitHub Actions buduje obraz z `Dockerfile` i wdraża go na Azure App Service.
-5. Status wdrożenia widać w zakładce **Actions** w repozytorium.
+4. Po scaleniu workflow `frontend-azure.yml` wykonuje lint i build, a dopiero po ich sukcesie buduje obraz z `Dockerfile` (tag = SHA commita) i wdraża go na Azure App Service przez OIDC.
+5. Krok „Live healthcheck” sprawdza, czy `/version.txt` na produkcji zwraca nowy SHA.
+6. Na końcu job E2E uruchamia test Playwright na wdrożonej wersji.
+7. Status wdrożenia widać w zakładce **Actions** w repozytorium.
 
 ## Zespół
 
@@ -307,5 +322,6 @@ stateDiagram-v2
 |---|---|
 | PM / DevOps | Kacper Polarczyk |
 | Backend | Dawid Merchwa |
+| Frontend | Mikołaj Suchodolski |
 | Baza danych | Maciej Grzegorski |
 | Frontend | Mikołaj Suchodolski |
