@@ -68,48 +68,33 @@ Backend ma moduły funkcjonalne: routery obsługują HTTP, serwisy reguły bizne
 ```mermaid
 flowchart TB
     Browser["Przeglądarka<br/>React SPA i JWT"]
-    CI["GitHub Actions<br/>kontrole PR i OIDC"]
     subgraph RG["Azure rg-dreamplanner-dev"]
         subgraph Plan["Wspólny Linux App Service Plan"]
             Web["Frontend App Service<br/>nginx, HTTPS 443"]
             API["Backend App Service<br/>FastAPI, HTTPS 443"]
-            Migration["App Service migracji<br/>zatrzymany pomiędzy wykonaniami"]
+            Migration["App Service migracji<br/>zatrzymany poza wykonaniem"]
         end
-        ACR["Azure Container Registry<br/>obrazy z tagiem SHA"]
-        KV["Key Vault<br/>osobne sekrety aplikacji i migracji"]
         subgraph VNet["dreamplanner-vnet 10.13.0.0/16"]
-            Integration["snet-backend 10.13.2.0/24<br/>integracja wychodząca App Service"]
-            PE["snet-database 10.13.3.0/24<br/>Private Endpoint PostgreSQL i NSG"]
-            DNS["Private DNS<br/>privatelink.postgres.database.azure.com"]
+            Integration["snet-backend 10.13.2.0/24<br/>integracja wychodząca"]
+            PE["snet-database 10.13.3.0/24<br/>Private Endpoint i NSG"]
+            DNS["Private DNS PostgreSQL<br/>link do VNet"]
         end
         DB[("PostgreSQL 16 dreamplanner<br/>Public Access Disabled")]
-        Logs["Log Analytics i Azure Monitor<br/>logi, metryki i workbook"]
-        Insights["Application Insights<br/>telemetria przeglądarki"]
-        Budget["Budżet grupy zasobów<br/>100 EUR miesięcznie, próg 80 procent"]
+        KV["Key Vault<br/>oddzielne sekrety runtime i migracji"]
+        Logs["Log Analytics i Azure Monitor<br/>logi, metryki, workbook"]
     end
-    Team["Skonfigurowani odbiorcy powiadomień"]
     Browser -->|"HTTPS pobiera SPA"| Web
-    Browser -->|"HTTPS REST, JSON i Bearer JWT"| API
+    Browser -->|"HTTPS REST, JSON i JWT"| API
     API -->|"VNet integration"| Integration
     Migration -->|"VNet integration"| Integration
-    Integration -->|"NSG: TCP 5432, TLS verify-full"| PE
+    Integration -->|"TCP 5432, TLS verify-full"| PE
     PE -->|"Private Link"| DB
-    DNS -.->|"prywatne rozwiązywanie FQDN"| Integration
-    API -->|"tożsamość systemowa, sekret runtime"| KV
-    Migration -->|"własna tożsamość, tylko sekret migracji"| KV
-    CI -->|"build i push przez OIDC"| ACR
-    ACR -->|"AcrPull"| Web
-    ACR -->|"AcrPull"| API
-    ACR -->|"ten sam obraz backendu"| Migration
-    CI -->|"sterowanie i status HTTPS, tymczasowe IP runnera"| Migration
-    CI -->|"deploy po kontroli migracji"| API
-    CI -->|"deploy i kontrola version.txt"| Web
-    Web -.->|"Diagnostic settings"| Logs
-    API -.->|"Diagnostic settings"| Logs
+    DNS -.->|"prywatny FQDN"| Integration
+    API -->|"systemowa tożsamość"| KV
+    Migration -->|"własna tożsamość"| KV
+    API -.->|"logi"| Logs
+    Web -.->|"logi"| Logs
     DB -.->|"logi i metryki"| Logs
-    Browser -.->|"telemetria, gdy skonfigurowana"| Insights
-    Insights --> Logs
-    Budget -->|"powiadomienie o kosztach"| Team
 ```
 
 Diagram przedstawia konfigurację opisaną w Terraform i procedurach wdrożeniowych.
@@ -124,6 +109,32 @@ Prywatną ścieżkę SQL wykorzystują backend i aplikacja migracyjna. Runner Gi
 steruje migracjami przez HTTPS i nie odczytuje hasła SQL ani nie otwiera publicznej
 zapory bazy. CORS kontroluje zachowanie przeglądarki, a nie izolację sieciową API.
 Aktualny stan zasobów należy potwierdzać odczytem Azure; diagram nie zastępuje audytu.
+
+### Automatyzacja wdrożenia
+
+```mermaid
+flowchart LR
+    CI["GitHub Actions<br/>PR checks i OIDC"]
+    ACR["ACR<br/>obrazy z tagiem SHA"]
+    Migration["Prywatna aplikacja migracyjna<br/>ten sam obraz backendu"]
+    API["Backend App Service"]
+    Web["Frontend App Service"]
+    CI -->|"build i push"| ACR
+    ACR -->|"AcrPull"| Migration
+    ACR -->|"AcrPull"| API
+    ACR -->|"AcrPull"| Web
+    CI -->|"start, status HTTPS, stop"| Migration
+    Migration -->|"sukces migracji odblokowuje deploy"| API
+    CI -->|"deploy i version.txt"| Web
+```
+
+Połączenie SQL aplikacji migracyjnej wykorzystuje Private Endpoint z pierwszego
+diagramu. Strzałka do backendu oznacza zależność etapów pipeline, nie połączenie
+między usługami. Do odczytu statusu migracji dopuszczane jest jedno IP runnera;
+publiczny SQL pozostaje zamknięty. Telemetrię przeglądarki zbiera workspace-based
+Application Insights, a budżet grupy zasobów wysyła powiadomienia o kosztach.
+Szczegóły znajdują się w [monitoringu](docs/monitoring.md) i
+[procedurze migracji](database/private-migrations.md).
 
 ## Endpointy API
 
