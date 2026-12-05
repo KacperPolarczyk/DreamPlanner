@@ -16,6 +16,11 @@ The infrastructure uses a three-tier network architecture in the Azure Poland Ce
 | Database Subnet | snet-database | 10.13.3.0/24 |
 
 The database subnet hosts the PostgreSQL Private Endpoint. It is not delegated to the PostgreSQL service.
+App Service is managed hosting, not a VM inside these subnets. The frontend is
+public and has no VNet integration; browsers call the public HTTPS API directly.
+The backend and migration App Service use the backend subnet for outbound SQL.
+Its NSG does not restrict the public App Service HTTPS ingress. See the final
+[architecture diagram](../README.md#technologie-i-architektura).
 
 ## Network Security
 
@@ -40,6 +45,9 @@ The PostgreSQL endpoint accepts private connections from the backend subnet. A b
 | outputs.tf | Infrastructure resource identifiers |
 | database.tf | PostgreSQL, Private Endpoint, DNS, Key Vault and backend identity |
 | team.tf | Team visibility, database secret access and identity assignment |
+| backend-access.tf | Existing backend references and system-identity runtime/CI roles |
+| private-migrations.tf | Dedicated migration App Service, VNet integration and secret access |
+| monitoring.tf | Logs, telemetry, budget and monitoring workbook |
 | backend.hcl | Remote state backend configuration |
 | .terraform.lock.hcl | Locked provider dependencies |
 
@@ -153,59 +161,45 @@ Application tables are deployed by the backend's Alembic migrations using
 `dreamplanner_migrator`; `schema.sql` remains the reference model. Do not apply
 both the reference SQL and an initial Alembic migration to the same database.
 
-## Team and backend handoff
+## Team access and current runtime identities
 
-| Principal | Access |
+| Principal | Current role in the deployment |
 | --- | --- |
-| DBA | Existing Azure ownership; Key Vault Secrets Officer on the project vault; SQL administrator |
-| Backend developer | Contributor, Reader and Container Registry Contributor and Data Access Configuration Administrator on the project resource group; AcrPush, Repository Writer and Catalog Lister for registries in the group; read only `database-url-app` and `database-url-migration`; Managed Identity Operator on the backend identity |
-| Frontend developer | Reader on the project resource group; Contributor on the frontend web app; Reader and AcrPush on ACR; no database secrets or SQL login |
-| `id-dreamplanner-backend` | Read only `database-url-app`; AcrPull, Repository Reader and Catalog Lister for registries in the group |
+| DBA | Database administration, bootstrap and reviewed Terraform operations; no secrets in Git |
+| Backend developer | Existing project deployment grants and named database-secret access; see team.tf |
+| Frontend developer | Frontend App Service and ACR grants; no database secret or SQL login |
+| Backend system-assigned identity | AcrPull; Key Vault Secrets User at vault scope in backend-access.tf; DATABASE_URL references database-url-app |
+| Migration App Service system-assigned identity | AcrPull; Key Vault Secrets User only on database-url-migration |
+| id-dreamplanner-backend-github | OIDC on main, image push and deployment to backend/migration apps; does not need to read SQL secrets |
 
-Guest users must accept their tenant invitation. Invitations are created once
-outside Terraform; the guest object IDs are inputs to the role assignments.
-The project tenant is `d6e86b7e-9310-46e8-9e3c-b44f06df413f`.
-The backend developer can provision hosting, configure networking and deploy the
-application using Contributor at resource-group scope. This also permits changing
-other infrastructure in the group, including PostgreSQL; it does not grant IAM
-role assignment administration. Contributor covers ACR Tasks management.
-Image roles support both RBAC-only and ABAC-enabled registries, including registries
-created later in this group. Attach `id-dreamplanner-backend` to the host and select
-it for registry authentication; its pull roles and runtime database secret access
-are already assigned. New identities require separate access assignments by an owner.
-Frontend hosting and deployment roles are managed in `frontend.tf`; see
-[frontend/AZURE.md](../frontend/AZURE.md) for the OIDC workflow and handoff.
+These are different from the application's admin, manager and employee roles.
+Guest invitations and object IDs belong to the project tenant
+`d6e86b7e-9310-46e8-9e3c-b44f06df413f`. IAM definitions and actual Azure role
+assignments must be reconciled before a full apply.
 
-The backend developer can retrieve the two named secrets after accepting the
-invitation and signing in to the project tenant. Secret-scoped permissions do not
-allow listing all secrets in the vault; address each secret by its exact name:
-
-```bash
-az login --tenant d6e86b7e-9310-46e8-9e3c-b44f06df413f
-export DATABASE_URL="$(az keyvault secret show --vault-name kv-dreamplanner-77076 --name database-url-app --query value -o tsv)"
-export MIGRATION_DATABASE_URL="$(az keyvault secret show --vault-name kv-dreamplanner-77076 --name database-url-migration --query value -o tsv)"
-```
-
-These commands put values into the process environment without printing them.
-Retrieving a secret does not open a network route to PostgreSQL: use the database
-connection from the backend network. The application host should obtain only the
-runtime secret through its managed identity, not a developer's interactive login.
+The deleted user-assigned identity `id-dreamplanner-backend` is a **legacy
+declaration** still present in database.tf, team.tf and outputs.tf. It is not the
+current runtime identity and must not be attached as part of the current runbook.
+Do not treat its legacy outputs as the active App Service configuration.
+This documentation update does not alter Terraform resources or apply a plan.
 
 The backend host must:
 
-1. Use the backend subnet (or supported VNet integration) and resolve the PostgreSQL FQDN through the linked private DNS zone.
-2. Attach `backend_identity_id` and use its client ID when selecting a user-assigned managed identity.
-3. Resolve the `app` URI from `database_secret_uris` into the server-side `DATABASE_URL` setting.
-4. Use the separate migration secret only for Alembic, never for normal request handling.
-5. Install the Linux `ca-certificates` package. Connection strings use `sslmode=verify-full` and the explicit CA bundle `/etc/ssl/certs/ca-certificates.crt`, configurable through `database_ssl_root_cert`.
+1. Integrate with snet-backend and resolve the PostgreSQL FQDN through private DNS.
+2. Use its system-assigned identity for ACR authentication and Key Vault references.
+3. Resolve database-url-app into server-side DATABASE_URL; ordinary requests use
+   dreamplanner_app without DDL rights.
+4. Leave schema changes to the dedicated migration app and dreamplanner_migrator.
+5. Use TLS verify-full with the Linux CA bundle /etc/ssl/certs/ca-certificates.crt.
 
-The explicit CA path is required because a bundled libpq/OpenSSL client can use
-a different default certificate directory from the host OS. On a different OS,
-adjust the trusted CA path without disabling certificate or hostname verification.
+Do not use the endpoint IP in the connection URI or disable hostname verification.
+The backend runtime's current vault-scoped grant is broader than a single-secret
+grant; the migration app's grant is secret-scoped. See the
+[DBA runbook](../database/README.md) for the distinction.
 
-No backend host is created by this database configuration. App Service requires
-outbound VNet integration; a private endpoint on the web app is not a substitute.
-DevOps owns the hosting-specific subnet delegation and deployment permissions.
+Frontend hosting remains in frontend.tf. Existing backend hosting is read as a
+data source; the migration host is managed in private-migrations.tf. The shared
+plan and registry are existing resources, not recreated by this configuration.
 
 ## Verification
 
@@ -218,34 +212,11 @@ terraform state list
 
 A successful deployment should result in no unexpected infrastructure changes.
 
-## Future Work
+## Operating documentation
 
-- Frontend and backend hosting
-- Backend VNet integration and runtime Key Vault configuration
-- Alembic migrations and end-to-end API/database verification
-- CI/CD pipelines using GitHub Actions
-- Monitoring and additional security hardening
-
-## Ownership
-
-Project: DreamPlanner
-
-Role: Project Manager / DevOps
-
-Infrastructure managed using Terraform.
-
-## Frontend hosting
-
-`frontend.tf` reuses the existing Linux B1 service plan and Basic ACR through data
-sources. It provisions a system-assigned identity for image pulls and a separate
-GitHub OIDC identity restricted to `main`. The frontend developer has Contributor
-on the frontend app only. The workflow owns the deployed image tag.
-
-The backend subnet delegation in `subnets.tf` matches the existing App Service
-VNet integration; removing it would disrupt the backend.
-
-## Monitoring i koszty
-
-`monitoring.tf` zarządza workspace Log Analytics, Application Insights, diagnostyką PostgreSQL i aplikacji, workbookiem oraz budżetem grupy zasobów. Dane kontaktowe ustaw w ignorowanym `*.auto.tfvars` jako `budget_contact_emails = ["adres@example.com"]`. Connection string jest wyjściem sensitive; przekazuj go bez wypisywania do sekretu GitHub `APPINSIGHTS_CONNECTION_STRING`.
-
-Konfiguracja logów istniejących aplikacji i sondy bazy jest odtwarzana przez `scripts/configure-observability.sh`. Szczegóły i zapytania w [dokumentacji monitoringu](../docs/monitoring.md).
+- [DBA runbook](../database/README.md)
+- [Private database network](../database/network-requirements.md)
+- [Private migrations](../database/private-migrations.md)
+- [Database CI and HTTP persistence](../database/ci.md)
+- [Monitoring and costs](../docs/monitoring.md)
+- [Release procedure](../docs/release.md)
